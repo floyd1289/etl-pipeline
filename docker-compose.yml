@@ -1,0 +1,68 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:15
+    container_name: elt_postgres
+    environment:
+      POSTGRES_DB: elt_db
+      POSTGRES_USER: elt_user
+      POSTGRES_PASSWORD: elt_password
+    ports:
+      - "5433:5432"  # Using 5433 to avoid conflict with local PostgreSQL
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./sql/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U elt_user -d elt_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  elt-pipeline:
+    build: .
+    container_name: elt_pipeline
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: elt_db
+      DB_USER: elt_user
+      DB_PASSWORD: elt_password
+    volumes:
+      - ./data:/app/data
+      - ./scripts:/app/scripts
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  scheduler:
+    image: mcuadros/ofelia:latest
+    container_name: elt_scheduler
+    depends_on:
+      - elt-pipeline
+    command: daemon --docker
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    labels:
+      ofelia.job-exec.elt-run.schedule: "@every 1h"
+      ofelia.job-exec.elt-run.container: "elt_pipeline"
+      ofelia.job-exec.elt-run.command: "python scripts/pipeline.py"
+
+  grafana:
+    image: grafana/grafana:10.0.0
+    container_name: elt_grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./config/grafana/provisioning:/etc/grafana/provisioning
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  grafana_data:
